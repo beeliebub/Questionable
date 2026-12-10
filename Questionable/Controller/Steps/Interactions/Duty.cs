@@ -79,17 +79,25 @@ internal static class Duty
         Configuration configuration,
         IClientState clientState,
         IChatGui chatGui,
+        QuestController questController,
         SendNotification.Executor sendNotificationExecutor) : TaskExecutor<StartAutoDutyTask>, IStoppableTaskExecutor
     {
+        private DateTime _startedAt;
+
         public override ETaskResult Update()
         {
             if (!territoryData.TryGetContentFinderCondition(Task.ContentFinderConditionId,
                 out TerritoryData.ContentFinderConditionData? cfcData))
                 throw new TaskException("Failed to get territory ID for content finder condition");
 
-            return clientState.TerritoryType == cfcData.TerritoryId
-                ? ETaskResult.TaskComplete
-                : ETaskResult.StillRunning;
+            if (clientState.TerritoryType == cfcData.TerritoryId)
+                return ETaskResult.TaskComplete;
+
+            if (questController.IsRunningQuestQueue && autoDutyIpc.IsStopped() &&
+                DateTime.UtcNow - _startedAt >= TimeSpan.FromSeconds(15))
+                throw new TaskException(_L("AutoDuty stopped before entering the duty"));
+
+            return ETaskResult.StillRunning;
         }
 
         public void StopNow() => autoDutyIpc.Stop();
@@ -133,6 +141,7 @@ internal static class Duty
             }
 
             autoDutyIpc.StartInstance(Task.ContentFinderConditionId, dutyMode);
+            _startedAt = DateTime.UtcNow;
             return true;
         }
     }

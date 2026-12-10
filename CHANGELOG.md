@@ -1,1 +1,4 @@
+- Added **Quest Queue** to `/qst`. Right-click a quest or group in Journal Progress to add quests with enabled Questionable paths that pass validation.
+- Each character's queue is saved between sessions. Reorder quests by dragging them or using the move controls. Remove individual entries or clear the queue.
+- Automatic questing works through runnable quests in queue order and removes them as they finish. Blocked quests, including those that require manual duty completion, stay in the queue with a reason. The run stops when no runnable quests remain.
 - Fix seasonal ipc trying to do completed seasonal quests - Kage

@@ -22,6 +22,7 @@ internal sealed class QuestJournalUtils
     MovementController movementController,
     IGameGui gameGui,
     PathEditorWindow pathEditorWindow,
+    QuestQueue questQueue,
     RedoUtil redoUtil,
     DraftQuestPathService draftQuestPathService)
 {
@@ -42,6 +43,23 @@ internal sealed class QuestJournalUtils
         using ImRaii.PopupDisposable popup = ImRaii.Popup($"##QuestPopup{questInfo.QuestId}");
         if (!popup)
             return;
+
+        if (label != nameof(PriorityWindow) && questInfo.QuestId is QuestId id)
+        {
+            if (questQueue.Entries.Contains(id.Value))
+            {
+                if (ImGui.MenuItem(_L("Remove from Quest Queue")))
+                    questQueue.Remove(id.Value);
+            }
+            else
+            {
+                using var disabled = ImRaii.Disabled(!questQueue.CanAdd(id));
+                if (ImGui.MenuItem(_L("Add to Quest Queue")))
+                    questQueue.Add([id]);
+            }
+
+            ImGui.Separator();
+        }
 
         bool inPriority = quest != null && questController.PriorityManager.Contains(quest);
         if (label != nameof(PriorityWindow) || inPriority)
@@ -221,7 +239,7 @@ internal sealed class QuestJournalUtils
         }
     }
 
-    public void ShowQuestGroupContextMenu(string note, List<IQuestInfo> quests)
+    public void ShowQuestGroupContextMenu(string note, IEnumerable<IQuestInfo> quests, bool showPriorityActions = true)
     {
         if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
             ImGui.OpenPopup($"##QuestGroupPopup{note}");
@@ -230,16 +248,22 @@ internal sealed class QuestJournalUtils
         if (!popup)
             return;
 
+        List<IQuestInfo> group = quests.ToList();
+        DrawQueueGroupActions(group);
+        if (!showPriorityActions)
+            return;
+
+        ImGui.Separator();
         if (ImGui.MenuItem(_L("Add all to Priority Quests")))
         {
-            foreach (IQuestInfo quest in quests)
+            foreach (IQuestInfo quest in group)
                 if (!questFunctions.IsQuestUnobtainable(quest.QuestId) && !questFunctions.IsQuestComplete(quest.QuestId))
                     questController.PriorityManager.Add(quest.QuestId);
         }
 
         if (ImGui.MenuItem(_L("Remove all from Priority Quests")))
         {
-            foreach (IQuestInfo quest in quests)
+            foreach (IQuestInfo quest in group)
                 questController.PriorityManager.Remove(quest.QuestId);
         }
 
@@ -250,7 +274,7 @@ internal sealed class QuestJournalUtils
         // Does not auto-start questionable, that is up to the user.
         if (ImGui.MenuItem(_L("Accept all quests")))
         {
-            foreach (IQuestInfo quest in quests)
+            foreach (IQuestInfo quest in group)
             {
                 // Only queue quests we can actually accept right now. This skips ones already completed
                 // (e.g. today's daily is done) and ones already accepted (the normal rules complete those).
@@ -262,8 +286,24 @@ internal sealed class QuestJournalUtils
         }
 
         if (ImGui.MenuItem(_L("Sim first quest")))
-            if (quests.Count >= 1)
-                questController.SimulateQuest(quests[0], 0, 0);
+            if (group.Count >= 1)
+                questController.SimulateQuest(group[0], 0, 0);
+    }
+
+    public void DrawQueueGroupActions(IReadOnlyList<IQuestInfo> quests)
+    {
+        List<ElementId> ids = quests.Select(quest => quest.QuestId).ToList();
+        using (ImRaii.Disabled(!ids.Any(questQueue.CanAdd)))
+        {
+            if (ImGui.MenuItem(_L("Add all to Quest Queue")))
+                questQueue.Add(ids);
+        }
+
+        using (ImRaii.Disabled(!ids.OfType<QuestId>().Any(id => questQueue.Entries.Contains(id.Value))))
+        {
+            if (ImGui.MenuItem(_L("Remove all from Quest Queue")))
+                questQueue.Remove(ids);
+        }
     }
 
     public void MoveToQuestLocation(IQuestInfo questInfo, bool teleport = true)

@@ -40,6 +40,7 @@ internal sealed class DalamudInitializer : IDisposable
         JournalProgressWindow journalProgressWindow,
         PriorityWindow priorityWindow,
         PathEditorWindow pathEditorWindow,
+        QuestQueueWindow questQueueWindow,
         IChatGui chatGui,
         IToastGui toastGui,
         Configuration configuration,
@@ -71,6 +72,7 @@ internal sealed class DalamudInitializer : IDisposable
         _windowSystem.AddWindow(questValidationWindow);
         _windowSystem.AddWindow(journalProgressWindow);
         _windowSystem.AddWindow(priorityWindow);
+        _windowSystem.AddWindow(questQueueWindow);
         _windowSystem.AddWindow(pathEditorWindow);
 
         _pluginInterface.UiBuilder.Draw += _windowSystem.Draw;
@@ -121,6 +123,9 @@ internal sealed class DalamudInitializer : IDisposable
         catch (MovementController.PathfindingFailedException e)
         {
             _logger.LogError(e, $"PathfindingFailedException NeverFly:{_configuration.Advanced.NeverFly}");
+            if (_questController.TryDeferQueueQuest(_L("Pathfinding failed")))
+                return;
+
             if (_configuration.Advanced.NeverFly)
                 _chatGui.PrintError(_L("vnavmesh was not able to find a path. This may be due to the " +
                     "'Disable flying' setting in QST config > Advanced. Please uncheck this if you expected this " +

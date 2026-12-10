@@ -206,6 +206,9 @@ internal sealed class QuestWindow : LWindow, IPersistableWindowConfig
 
             _activeQuestComponent.DrawTitleBarPill(WindowName);
             _activeQuestComponent.Draw(IsMinimized);
+            if (IsMinimized)
+                _quickAccessButtonsComponent.DrawQuestQueueButton();
+
             if (!IsMinimized)
             {
                 if (false)

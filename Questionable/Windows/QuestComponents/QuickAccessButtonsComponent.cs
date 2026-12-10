@@ -17,6 +17,7 @@ internal sealed class QuickAccessButtonsComponent
     QuestValidationWindow questValidationWindow,
     JournalProgressWindow journalProgressWindow,
     PriorityWindow priorityWindow,
+    QuestQueueWindow questQueueWindow,
     BossModIpc bossModIpc,
     ICommandManager commandManager,
     IObjectTable objectTable,
@@ -37,6 +38,8 @@ internal sealed class QuickAccessButtonsComponent
         ImGui.SameLine();
         DrawJournalProgressButton();
         ImGui.SameLine();
+        DrawQuestQueueButton();
+        ImGui.SameLine();
         DrawRebuildNavmeshButton();
         ImGui.SameLine();
         DrawClearVBMMapsButton();
@@ -46,6 +49,12 @@ internal sealed class QuickAccessButtonsComponent
             ImGui.SameLine();
             DrawValidationIssuesButton();
         }
+    }
+
+    internal void DrawQuestQueueButton()
+    {
+        if (QstWidgets.RailButton(FontAwesomeIcon.ListOl, _L("Quest Queue"), showLabel: true))
+            questQueueWindow.ToggleOrUncollapse();
     }
 
     internal void DrawPriorityQuestsButton(bool showLabel = false)

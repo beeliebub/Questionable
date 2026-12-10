@@ -10,6 +10,7 @@ using ECommons.UIHelpers.AddonMasterImplementations;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
+using Questionable.Controller.Steps.Common;
 using Questionable.Controller.Steps.Interactions;
 using Questionable.Controller.Steps.Shared;
 using Questionable.Model.Common;
@@ -90,6 +91,7 @@ internal sealed class QuestController : MiniTaskController<QuestController>
     private readonly QuestFunctions _questFunctions;
     private readonly QuestRegistry _questRegistry;
     private readonly QuestPriorityManager _priorityManager;
+    private readonly QuestQueue _questQueue;
     private readonly QuestProgressTracker _tracker;
     private readonly SinglePlayerDutyConfigComponent _singlePlayerDutyConfigComponent;
     private readonly StopConditionComponent _stopConditionComponent;
@@ -98,6 +100,8 @@ internal sealed class QuestController : MiniTaskController<QuestController>
     private readonly ICommandManager _commandManager;
     private readonly NotificationMasterIpc _notificationMasterIpc;
     private EAutomationType _automationType;
+    private ulong _questQueueCharacter;
+    private DateTime? _questQueueIdleSince;
     private DateTime _lastAutoRefresh = DateTime.MinValue;
 
     /// <summary>True while recovering from the player's death (waiting for the return prompt / respawn).</summary>
@@ -147,6 +151,7 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         HighlightObject highlightObject,
         QuestRegistry questRegistry,
         QuestPriorityManager priorityManager,
+        QuestQueue questQueue,
         QuestProgressTracker tracker,
         QuestData questData,
         IKeyState keyState,
@@ -175,6 +180,7 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         _gatheringController = gatheringController;
         _questRegistry = questRegistry;
         _priorityManager = priorityManager;
+        _questQueue = questQueue;
         _tracker = tracker;
         _questData = questData;
         _keyState = keyState;
@@ -207,6 +213,8 @@ internal sealed class QuestController : MiniTaskController<QuestController>
             _logger.LogInformation("Setting automation type to {NewAutomationType} (previous: {OldAutomationType})",
                 value, _automationType);
             _automationType = value;
+            if (value != EAutomationType.Automatic)
+                _questQueueCharacter = 0;
             AutomationTypeChanged?.Invoke(this, value);
         }
     }
@@ -249,6 +257,8 @@ internal sealed class QuestController : MiniTaskController<QuestController>
     }
 
     public QuestPriorityManager PriorityManager => _priorityManager;
+    public bool IsRunningQuestQueue => _questQueueCharacter != 0;
+    public ElementId? ActiveQueueQuest => IsRunningQuestQueue ? StartedQuest?.Quest.Id : null;
 
     public bool StopAfterCurrentQuest { get; set; }
     public bool StopAfterAcceptingNextQuest { get; set; }
@@ -288,6 +298,9 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         lock (_progressLock)
         {
             _logger.LogInformation("Reload, resetting curent quest progress");
+
+            if (IsRunningQuestQueue)
+                StopAllDueToConditionFailed("Reloading quest paths");
 
             ResetInternalState();
             ResetAutoRefreshState();
@@ -369,7 +382,7 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         }
         else if (_configuration.General.UseEscToCancelQuesting && _keyState[VirtualKey.ESCAPE])
         {
-            if (!_taskQueue.AllTasksComplete)
+            if (!_taskQueue.AllTasksComplete || IsRunningQuestQueue)
                 StopAllDueToConditionFailed("ESC pressed");
         }
 
@@ -380,7 +393,7 @@ internal sealed class QuestController : MiniTaskController<QuestController>
             unsafe
             {
                 short currentLevel = PlayerState.Instance()->CurrentLevel;
-                if (currentLevel >= _configuration.Stop.TargetLevel && IsRunning)
+                if (currentLevel >= _configuration.Stop.TargetLevel && (IsRunning || IsRunningQuestQueue))
                 {
                     _logger.LogInformation("Reached level stop condition (level: {CurrentLevel}, target: {TargetLevel})", currentLevel, _configuration.Stop.TargetLevel);
                     var msg = _LF("Reached or exceeded target level {0}.", _configuration.Stop.TargetLevel);
@@ -393,7 +406,7 @@ internal sealed class QuestController : MiniTaskController<QuestController>
             }
         }
 
-        if (AutomationType == EAutomationType.Automatic &&
+        if (AutomationType == EAutomationType.Automatic && !IsRunningQuestQueue &&
             (_taskQueue.AllTasksComplete || _taskQueue.CurrentTaskExecutor?.CurrentTask is WaitAtEnd.WaitQuestAccepted)
             && CurrentQuest is { Sequence: 0, Step: 0 } or { Sequence: 0, Step: CompletedStepValue }
             && DateTime.Now >= CurrentQuest.StepProgress.StartedAt.AddSeconds(QuestAcceptStalledTimeoutSeconds))
@@ -511,6 +524,12 @@ internal sealed class QuestController : MiniTaskController<QuestController>
                 return;
             }
 
+            if (IsRunningQuestQueue && _questQueueCharacter != _questQueue.CharacterId)
+            {
+                StopAllDueToConditionFailed("Character changed");
+                return;
+            }
+
             if (PendingQuest != null)
             {
                 if (!_questFunctions.IsQuestAccepted(PendingQuest.Quest.Id))
@@ -559,7 +578,7 @@ internal sealed class QuestController : MiniTaskController<QuestController>
             // queue it as the next quest so only its accept step (sequence 0) runs.
             // Completing the accepted quests is deferred until every flagged quest has been accepted,
             // so the user can several allied societies / quests and have them all picked up before any turn-ins start.
-            if (SimulatedQuest == null && NextQuest == null && GatheringQuest == null &&
+            if (!IsRunningQuestQueue && SimulatedQuest == null && NextQuest == null && GatheringQuest == null &&
                 (AutomationType == EAutomationType.Automatic || StartedQuest == null))
             {
                 TryQueueNextAcceptOnlyQuest();
@@ -572,7 +591,9 @@ internal sealed class QuestController : MiniTaskController<QuestController>
             // repeatable quests (and new game+ questing) returns true for Complete,
             // but the quest may still be active. This prevents the stop condition
             // being tripped early.
-            if (StartedQuest != null && _questFunctions.IsQuestComplete(StartedQuest.Quest.Id) && !_questFunctions.IsQuestAccepted(StartedQuest.Quest.Id))
+            if (StartedQuest != null && (IsRunningQuestQueue
+                    ? _questQueue.IsFinished(StartedQuest.Quest.Id)
+                    : _questFunctions.IsQuestComplete(StartedQuest.Quest.Id) && !_questFunctions.IsQuestAccepted(StartedQuest.Quest.Id)))
             {
                 if (_configuration.Stop.Enabled &&
                     _configuration.Stop.QuestsToStopAfter.Contains(StartedQuest.Quest.Id))
@@ -582,6 +603,8 @@ internal sealed class QuestController : MiniTaskController<QuestController>
                     var msg = _LF("Completed quest '{0}', which is configured as a stopping point.", StartedQuest.Quest.Info.Name);
                     _chatGui.Print(msg, CommandHandler.MessageTag, CommandHandler.TagColor);
                     _notificationMasterIpc.Notify(msg);
+                    if (IsRunningQuestQueue)
+                        _questQueue.Remove(questId.Value);
                     StartedQuest = null;
                     Stop($"Stopping point [{questId}] reached");
                     if (_configuration.Stop.RemoveWhenCompleteConditionMet)
@@ -597,10 +620,18 @@ internal sealed class QuestController : MiniTaskController<QuestController>
                     _chatGui.Print(msg, CommandHandler.MessageTag, CommandHandler.TagColor);
                     if (_configuration.Notifications.NotifyOnStopCondition)
                         _notificationMasterIpc.Notify(msg);
+                    if (IsRunningQuestQueue)
+                        _questQueue.Remove(questId.Value);
                     StartedQuest = null;
                     Stop($"Stop after quest [{questId}]");
                     return;
                 }
+            }
+
+            if (IsRunningQuestQueue || (_taskQueue.AllTasksComplete && TryBeginQuestQueue()))
+            {
+                UpdateQuestQueue();
+                return;
             }
 
             QuestProgress? questToRun;
@@ -788,6 +819,145 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         }
     }
 
+    private bool TryBeginQuestQueue(bool starting = false)
+    {
+        if (AutomationType != EAutomationType.Automatic || !_clientState.IsLoggedIn ||
+            SimulatedQuest != null || GatheringQuest != null || PendingQuest != null ||
+            (!starting && (StopAfterCurrentQuest || StopAfterAcceptingNextQuest || StopBeforeTeleport)) ||
+            _questQueue.CharacterId == 0 || _questQueue.Entries.Count == 0)
+            return false;
+
+        _questQueueCharacter = _questQueue.CharacterId;
+        _questQueueIdleSince = null;
+        _questQueue.BeginRun();
+        ClearTasksInternal();
+        _movementController.Stop();
+        StartedQuest = NextQuest = null;
+        _highlightObject.SetHighlight([]);
+        return true;
+    }
+
+    private void UpdateQuestQueue()
+    {
+        if (_handlingDeath || _condition[ConditionFlag.Unconscious] ||
+            _gameFunctions.IsOccupied() || _movementController.IsPathfinding ||
+            _movementController.IsPathRunning || DateTime.Now < _safeAnimationEnd)
+            return;
+
+        if (StartedQuest is { } active)
+        {
+            ElementId id = active.Quest.Id;
+            if (_questQueue.IsFinished(id))
+            {
+                if (IsRunning)
+                    return;
+
+                _questQueue.Remove(id.Value);
+            }
+            else if (_questQueue.Entries.Contains(id.Value))
+            {
+                if (_questFunctions.IsQuestAccepted(id))
+                {
+                    byte sequence = QuestFunctions.GetQuestProgressInfo(id)?.Sequence ?? active.Sequence;
+                    if (sequence != active.Sequence &&
+                        !_taskQueue.RemainingTasks.Any(task => task is Duty.WaitAutoDutyTask or SinglePlayerDuty.WaitSinglePlayerDuty) &&
+                        _taskQueue.CurrentTaskExecutor?.CurrentTask is not (Duty.WaitAutoDutyTask or SinglePlayerDuty.WaitSinglePlayerDuty or WaitAtEnd.WaitQuestAccepted))
+                    {
+                        if (active.Sequence == 0)
+                        {
+                            TryStopOnQuestAccepted(id);
+                            if (!IsRunningQuestQueue)
+                                return;
+                        }
+
+                        active.SetSequence(sequence);
+                        if (active.Quest.FindSequence(sequence) is { Steps.Count: > 0 })
+                            ExecuteNextStep();
+                        else
+                            TryDeferQueueQuest(_L("No path for the current quest sequence"));
+                    }
+                }
+                else if (active.Sequence != 0)
+                    TryDeferQueueQuest(_L("Quest is no longer accepted"));
+
+                if (!IsRunning && StartedQuest == active)
+                {
+                    _questQueueIdleSince ??= DateTime.UtcNow;
+                    if (DateTime.UtcNow - _questQueueIdleSince.Value >= TimeSpan.FromSeconds(45))
+                        TryDeferQueueQuest(_L("The quest did not advance"));
+                }
+
+                return;
+            }
+            else if (IsRunning)
+                return;
+
+            StartedQuest = null;
+        }
+
+        if (_questQueue.PickNext() is { } next)
+        {
+            StartedQuest = new(next.Quest, next.Sequence);
+            _highlightObject.SetHighlight([]);
+            _logger.LogInformation("Running queued quest {QuestId}: {QuestName}", next.Quest.Id, next.Quest.Info.Name);
+            ExecuteNextStep();
+            return;
+        }
+
+        _chatGui.Print(_questQueue.Entries.Count == 0
+                ? _L("Quest queue complete.")
+                : _L("No runnable quests remain. Check Quest Queue for details."),
+            CommandHandler.MessageTag, CommandHandler.TagColor);
+        StopInternal("Quest queue finished", queueFinished: true);
+    }
+
+    internal static string? GetManualQueueStepReason(QuestStep step, IReadOnlyList<ITask> tasks)
+    {
+        if (step.InteractionType == EInteractionType.Duty &&
+            !tasks.Any(task => task is Duty.StartAutoDutyTask))
+            return _L("Duty requires manual completion");
+
+        if (tasks.Any(task => task is WaitAtEnd.EndAutomation))
+        {
+            return step.InteractionType is EInteractionType.Duty or EInteractionType.SinglePlayerDuty
+                ? _L("Duty requires manual completion")
+                : _L("Quest step requires manual completion");
+        }
+
+        return step.InteractionType is EInteractionType.WaitForManualProgress or EInteractionType.Instruction or EInteractionType.Snipe &&
+               tasks.Any(task => task is WaitAtEnd.WaitNextStepOrSequence)
+            ? _L("Quest step requires manual completion")
+            : null;
+    }
+
+    internal bool TryDeferQueueQuest(string reason)
+    {
+        if (ActiveQueueQuest is not { } id || StartedQuest is not { } active)
+            return false;
+
+        if (_questQueue.Entries.Contains(id.Value))
+            _questQueue.Defer(id.Value, reason);
+        _chatGui.Print(_LF("Skipped queued quest '{0}': {1}", active.Quest.Info.Name, reason),
+            CommandHandler.MessageTag, CommandHandler.TagColor);
+        _logger.LogInformation("Deferring queued quest {QuestId}: {Reason}", id, reason);
+        StartedQuest = null;
+        _highlightObject.SetHighlight([]);
+        _movementController.Stop();
+        try
+        {
+            ClearTasksInternal();
+        }
+        catch (TaskException e)
+        {
+            _logger.LogError(e, "Could not stop tasks for queued quest {QuestId}", id);
+            _taskQueue.Reset();
+            Stop("Could not stop quest tasks");
+        }
+        return true;
+    }
+
+    private sealed record DeferQueueQuest(string Reason) : ITask;
+
     public (QuestSequence? Sequence, QuestStep? Step, bool createTasks) GetNextStep() => _tracker.GetNextStep();
 
     public void IncreaseStepCount(ElementId? questId, int? sequence, bool shouldContinue = false)
@@ -879,7 +1049,9 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         Stop(configStop ? $"Accept stopping point [{questId}] reached" : $"Stop after accept [{questId}]");
     }
 
-    public override void Stop(string label)
+    public override void Stop(string label) => StopInternal(label, queueFinished: false);
+
+    private void StopInternal(string label, bool queueFinished)
     {
         StopAfterCurrentQuest = false;
         StopAfterAcceptingNextQuest = false;
@@ -895,7 +1067,8 @@ internal sealed class QuestController : MiniTaskController<QuestController>
             ClearTasksInternal();
             if (AutomationType is EAutomationType.Automatic && !_stopConditionComponent.commandExceptions.Any(e => label.Equals(e, StringComparison.OrdinalIgnoreCase)))
             {
-                _notificationMasterIpc.NotifyOnFailure(_L("Automatic questing has stopped."));
+                if (!queueFinished)
+                    _notificationMasterIpc.NotifyOnFailure(_L("Automatic questing has stopped."));
                 if (_configuration.Stop is { RunCommandAfterStop: true } stop && stop.CommandAfterStop.StartsWith('/'))
                     _commandManager.ProcessCommand(stop.CommandAfterStop);
             }
@@ -1040,15 +1213,25 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         return ++_deathStreakCount;
     }
 
-    public void SimulateQuest(IQuestInfo? questInfo, byte sequence, int step) =>
-        _tracker.SimulateQuest(questInfo, sequence, step);
+    public void SimulateQuest(IQuestInfo? questInfo, byte sequence, int step)
+    {
+        if (!IsRunningQuestQueue)
+            _tracker.SimulateQuest(questInfo, sequence, step);
+    }
 
-    public void SimulateQuest(Quest? quest, byte sequence, int step) =>
-        _tracker.SimulateQuest(quest, sequence, step);
+    public void SimulateQuest(Quest? quest, byte sequence, int step)
+    {
+        if (!IsRunningQuestQueue)
+            _tracker.SimulateQuest(quest, sequence, step);
+    }
 
     public void StopSimulate() => _tracker.StopSimulate();
 
-    public void SetNextQuest(Quest? quest) => _tracker.SetNextQuest(quest);
+    public void SetNextQuest(Quest? quest)
+    {
+        if (!IsRunningQuestQueue)
+            _tracker.SetNextQuest(quest);
+    }
 
     public void SetGatheringQuest(Quest? quest) => _tracker.SetGatheringQuest(quest);
 
@@ -1074,15 +1257,30 @@ internal sealed class QuestController : MiniTaskController<QuestController>
             return;
         }
 
+        if (_taskQueue.CurrentTaskExecutor == null && _taskQueue.TryPeek(out ITask? task) &&
+            task is DeferQueueQuest defer)
+        {
+            TryDeferQueueQuest(defer.Reason);
+            return;
+        }
+
         base.UpdateCurrentTask();
     }
 
     protected override void OnTaskComplete(ITask task)
     {
-        if (task is WaitAtEnd.WaitQuestCompleted)
+        if (task is WaitAtEnd.WaitQuestCompleted && !IsRunningQuestQueue)
             SimulatedQuest = StartedQuest = null;
 
     }
+
+    protected override void OnTaskSkipped(ITask task)
+    {
+        if (task is Duty.StartAutoDutyTask)
+            TryDeferQueueQuest(_L("AutoDuty could not start the duty"));
+    }
+
+    protected override bool OnTaskFailure(string reason) => TryDeferQueueQuest(reason);
 
     protected override void OnNextStep(ILastTask task) => IncreaseStepCount(task.ElementId, task.Sequence, shouldContinue: true);
 
@@ -1104,7 +1302,19 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         using IDisposable? scope = _logger.BeginScope($"Q/{label}");
         RedeemRewardItems.ResetAttemptedItems();
         AutomationType = EAutomationType.Automatic;
+        if (IsRunningQuestQueue || TryBeginQuestQueue(starting: true))
+            return;
+
         ExecuteNextStep();
+    }
+
+    public void StartQuestQueue()
+    {
+        if (IsRunning || PendingQuest != null || _questQueue.Entries.Count == 0)
+            return;
+
+        SimulatedQuest = GatheringQuest = null;
+        Start("Start quest queue");
     }
 
     public void StartGatheringQuest(string label)
@@ -1135,7 +1345,15 @@ internal sealed class QuestController : MiniTaskController<QuestController>
     {
         ClearTasksInternal();
 
-        if (AutomationType == EAutomationType.Automatic && TryQueueNextAcceptOnlyQuest())
+        if (!IsRunningQuestQueue && TryBeginQuestQueue())
+            return;
+
+        if (IsRunningQuestQueue && (ActiveQueueQuest is not { } queueQuest ||
+            !_questQueue.Entries.Contains(queueQuest.Value) || _questQueue.IsFinished(queueQuest)))
+            return;
+
+        _questQueueIdleSince = null;
+        if (AutomationType == EAutomationType.Automatic && !IsRunningQuestQueue && TryQueueNextAcceptOnlyQuest())
             _logger.LogInformation("Accepting queued accept-only quests before other work");
 
         if (TryPickPriorityQuest())
@@ -1188,7 +1406,17 @@ internal sealed class QuestController : MiniTaskController<QuestController>
 
         try
         {
-            foreach (ITask task in _taskCreator.CreateTasks(CurrentQuest.Quest, CurrentQuest.Sequence, seq, step))
+            IReadOnlyList<ITask> tasks = _taskCreator.CreateTasks(CurrentQuest.Quest, CurrentQuest.Sequence, seq, step);
+            if (IsRunningQuestQueue && step != null && GetManualQueueStepReason(step, tasks) is { } reason)
+            {
+                // Let the path's skip checks bypass this step before deferring the quest.
+                _taskQueue.EnqueueAll(tasks.Where(task => task is SkipCondition.SkipTask or StepDisabled.SkipRemainingTasks));
+                _taskQueue.Enqueue(new DeferQueueQuest(reason));
+                _taskQueue.Enqueue(new WaitAtEnd.NextStep(CurrentQuest.Quest.Id, CurrentQuest.Sequence));
+                return;
+            }
+
+            foreach (ITask task in tasks)
             {
                 if (SimulatedQuest != null)
                 {
@@ -1210,6 +1438,9 @@ internal sealed class QuestController : MiniTaskController<QuestController>
         {
             _logger.LogError(e, "Failed to create tasks [{QuestId}, {Sequence}, {Step}]",
                     CurrentQuest?.Quest.Id, CurrentQuest?.Sequence, CurrentQuest?.Step);
+            if (TryDeferQueueQuest(_L("Could not create tasks for the quest")))
+                return;
+
             _chatGui.PrintError("Failed to start next task sequence, please check /xllog for details.", CommandHandler.MessageTag, CommandHandler.TagColor);
             _notificationMasterIpc.NotifyOnFailure(_L("Failed to start next task sequence, stopping.") + " " + _L("Please try Reload Data, fixing manually, or reporting an issue with the 'Stuck?' button."));
             Stop("Tasks failed to create");
@@ -1366,7 +1597,7 @@ internal sealed class QuestController : MiniTaskController<QuestController>
 
     public bool TryPickPriorityQuest()
     {
-        if (!IsInterruptible() ||
+        if (IsRunningQuestQueue || !IsInterruptible() ||
             NextQuest != null ||
             GatheringQuest != null ||
             SimulatedQuest != null ||

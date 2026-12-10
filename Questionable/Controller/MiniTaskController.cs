@@ -58,12 +58,16 @@ internal abstract class MiniTaskController<T> : IDisposable
                     }
 
                     _logger.LogTrace("Task {TaskName} was skipped", upcomingTask.ToString());
+                    OnTaskSkipped(upcomingTask);
                     return;
                 }
                 catch (Exception e)
                 {
                     _logger.LogError(e, "Failed to start task {TaskName}", upcomingTask.ToString());
                     var msg = _LF("Failed to start task '{0}'", upcomingTask);
+                    if (OnTaskFailure(e is TaskException ? e.Message : msg))
+                        return;
+
                     _chatGui.PrintError(
                         _LF("{0} Please check /xllog for more details.", msg), CommandHandler.MessageTag, CommandHandler.TagColor);
                     _serviceProvider.GetRequiredService<NotificationMasterIpc>().NotifyOnFailure(msg);
@@ -91,12 +95,18 @@ internal abstract class MiniTaskController<T> : IDisposable
             _logger.LogError(e, "Failed to update task {TaskName}",
                 _taskQueue.CurrentTaskExecutor.CurrentTask.ToString());
             var msg = _LF("Could not complete '{0}': {1}.", _taskQueue.CurrentTaskExecutor.CurrentTask, e.Message);
+            if (OnTaskFailure(e is TaskException ? e.Message : msg))
+                return;
+
             _chatGui.PrintError(
                 _LF("{0} Please check /xllog for more details.", msg), CommandHandler.MessageTag, CommandHandler.TagColor);
             _serviceProvider.GetRequiredService<NotificationMasterIpc>().NotifyOnFailure(msg);
             Stop("Task failed to update");
             return;
         }
+
+        if (_taskQueue.CurrentTaskExecutor == null)
+            return;
 
         switch (result)
         {
@@ -158,7 +168,8 @@ internal abstract class MiniTaskController<T> : IDisposable
             case ETaskResult.End:
                 _logger.LogInformation("{Task} → {Result}", _taskQueue.CurrentTaskExecutor.CurrentTask, result);
                 _taskQueue.CurrentTaskExecutor = null;
-                Stop("Task end");
+                if (!OnTaskFailure(_L("The quest could not continue automatically")))
+                    Stop("Task end");
                 return;
         }
     }
@@ -166,6 +177,12 @@ internal abstract class MiniTaskController<T> : IDisposable
     protected virtual void OnTaskComplete(ITask task)
     {
     }
+
+    protected virtual void OnTaskSkipped(ITask task)
+    {
+    }
+
+    protected virtual bool OnTaskFailure(string reason) => false;
 
     protected virtual void OnNextStep(ILastTask task)
     {

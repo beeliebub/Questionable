@@ -35,6 +35,7 @@ internal sealed class Configuration : IPluginConfiguration
     public WindowConfig DebugWindowConfig { get; } = new();
     public WindowConfig ConfigWindowConfig { get; } = new();
     public PriorityConfiguration Priority { get; } = new();
+    public Dictionary<ulong, List<ushort>> QuestQueues { get; } = [];
     public PathDataConfiguration PathData { get; } = new();
     public int Version { get; set; } = PluginConfigVersion;
 

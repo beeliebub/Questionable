@@ -176,11 +176,24 @@ internal static class WaitAtEnd
         public override string ToString() => "Wait(next step or sequence)";
     }
 
-    internal sealed class WaitNextStepOrSequenceExecutor : TaskExecutor<WaitNextStepOrSequence>
+    internal sealed class WaitNextStepOrSequenceExecutor(QuestController questController)
+        : TaskExecutor<WaitNextStepOrSequence>
     {
-        protected override bool Start() => true;
+        private DateTime _startedAt;
 
-        public override ETaskResult Update() => ETaskResult.StillRunning;
+        protected override bool Start()
+        {
+            _startedAt = DateTime.UtcNow;
+            return true;
+        }
+
+        public override ETaskResult Update()
+        {
+            if (questController.IsRunningQuestQueue && DateTime.UtcNow - _startedAt >= TimeSpan.FromSeconds(45))
+                throw new TaskException(_L("The quest did not advance"));
+
+            return ETaskResult.StillRunning;
+        }
 
         public override bool ShouldInterruptOnDamage() => false;
     }
@@ -238,12 +251,23 @@ internal static class WaitAtEnd
     internal sealed class WaitQuestAcceptedExecutor(QuestFunctions questFunctions, QuestController questController)
         : TaskExecutor<WaitQuestAccepted>
     {
-        protected override bool Start() => true;
+        private DateTime _startedAt;
+
+        protected override bool Start()
+        {
+            _startedAt = DateTime.UtcNow;
+            return true;
+        }
 
         public override ETaskResult Update()
         {
             if (!questFunctions.IsQuestAccepted(Task.ElementId))
+            {
+                if (questController.IsRunningQuestQueue && DateTime.UtcNow - _startedAt >= TimeSpan.FromSeconds(45))
+                    throw new TaskException(_L("Quest acceptance did not advance"));
+
                 return ETaskResult.StillRunning;
+            }
 
             questController.TryStopOnQuestAccepted(Task.ElementId);
             return ETaskResult.TaskComplete;
@@ -257,11 +281,30 @@ internal static class WaitAtEnd
         public override string ToString() => $"WaitQuestComplete({ElementId})";
     }
 
-    internal sealed class WaitQuestCompletedExecutor(QuestFunctions questFunctions) : TaskExecutor<WaitQuestCompleted>
+    internal sealed class WaitQuestCompletedExecutor(QuestFunctions questFunctions, QuestController questController)
+        : TaskExecutor<WaitQuestCompleted>
     {
-        protected override bool Start() => true;
+        private DateTime _startedAt;
 
-        public override ETaskResult Update() => questFunctions.IsQuestComplete(Task.ElementId) ? ETaskResult.TaskComplete : ETaskResult.StillRunning;
+        protected override bool Start()
+        {
+            _startedAt = DateTime.UtcNow;
+            return true;
+        }
+
+        public override ETaskResult Update()
+        {
+            if (!questController.IsRunningQuestQueue)
+                return questFunctions.IsQuestComplete(Task.ElementId) ? ETaskResult.TaskComplete : ETaskResult.StillRunning;
+
+            if (!questFunctions.IsQuestAccepted(Task.ElementId) && questFunctions.IsQuestFinishedForPriorityRemoval(Task.ElementId))
+                return ETaskResult.TaskComplete;
+
+            if (DateTime.UtcNow - _startedAt >= TimeSpan.FromSeconds(45))
+                throw new TaskException(_L("Quest turn-in did not advance"));
+
+            return ETaskResult.StillRunning;
+        }
 
         public override bool ShouldInterruptOnDamage() => false;
     }

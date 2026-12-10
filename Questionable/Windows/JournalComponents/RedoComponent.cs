@@ -13,6 +13,7 @@ internal sealed class RedoComponent
     RedoUtil redoUtil,
     QuestController questController,
     QuestJournalComponent questJournalComponent,
+    QuestJournalUtils questJournalUtils,
     QuestTooltipComponent questTooltipComponent,
     QuestData questData,
     QuestRegistry questRegistry,
@@ -214,6 +215,9 @@ internal sealed class RedoComponent
         using ImRaii.PopupDisposable popup = ImRaii.Popup($"##QuestGroupPopup{note}");
         if (!popup)
             return;
+
+        questJournalUtils.DrawQueueGroupActions(quests);
+        ImGui.Separator();
 
         if (ImGui.MenuItem(_L("Add all to Priority Quests")))
         {

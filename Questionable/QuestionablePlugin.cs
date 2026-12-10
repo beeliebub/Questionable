@@ -23,7 +23,8 @@ public sealed class QuestionablePlugin(
     IContextMenu contextMenu,
     IToastGui toastGui,
     IGameInteropProvider gameInteropProvider,
-    ITextureProvider textureProvider) : IAsyncDalamudPlugin
+    ITextureProvider textureProvider,
+    IPlayerState playerState) : IAsyncDalamudPlugin
 {
     private ServiceProvider? _serviceProvider;
     private bool _ecommonsInitialized;
@@ -120,6 +121,7 @@ public sealed class QuestionablePlugin(
         serviceCollection.AddSingleton(toastGui);
         serviceCollection.AddSingleton(gameInteropProvider);
         serviceCollection.AddSingleton(textureProvider);
+        serviceCollection.AddSingleton(playerState);
         serviceCollection.AddSingleton(new WindowSystem(nameof(Questionable)));
 
         var savedConfig = (Configuration?)pluginInterface.GetPluginConfig();

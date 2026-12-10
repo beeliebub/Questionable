@@ -17,6 +17,7 @@ internal sealed class QuestJournalComponent
     QuestJournalUtils questJournalUtils,
     QuestValidator questValidator,
     QuestController questController,
+    QuestQueue questQueue,
     RedoUtil redoUtil,
     Configuration configuration)
 {
@@ -47,6 +48,7 @@ internal sealed class QuestJournalComponent
                 _L("Not all quests can be completed even if they're listed as available, e.g. starting city quest chains."));
             ImGui.BulletText(_L("The text in the Supported column indicates the last time a quest path was reported to work perfectly."));
             ImGui.TextColoredWrapped(QstTheme.Amber, _L("Quests can be added to Priority Quests, either individually or by group, with the right click menu."));
+            ImGui.TextWrapped(_L("Right-click a quest or group to add supported quests to your Quest Queue."));
 
             ImGui.Spacing();
             ImGui.Separator();
@@ -119,6 +121,9 @@ internal sealed class QuestJournalComponent
         if (_applyOpenState)
             ImGui.SetNextItemOpen(_allOpen, ImGuiCond.Always);
         bool open = ImGui.TreeNodeEx(filter.Section.Name, ImGuiTreeNodeFlags.SpanFullWidth);
+        questJournalUtils.ShowQuestGroupContextMenu($"DrawSection{filter.Section.Name}",
+            filter.Categories.SelectMany(category => category.Genres).SelectMany(genre => genre.Quests),
+            showPriorityActions: false);
 
         ImGui.TableNextColumn();
         DrawCount(available, total);
@@ -147,6 +152,8 @@ internal sealed class QuestJournalComponent
         if (_applyOpenState)
             ImGui.SetNextItemOpen(_allOpen, ImGuiCond.Always);
         bool open = ImGui.TreeNodeEx(filter.Category.Name, ImGuiTreeNodeFlags.SpanFullWidth);
+        questJournalUtils.ShowQuestGroupContextMenu($"DrawCategory{filter.Category.Name}",
+            filter.Genres.SelectMany(genre => genre.Quests), showPriorityActions: false);
 
         ImGui.TableNextColumn();
         DrawCount(available, total);
@@ -246,6 +253,15 @@ internal sealed class QuestJournalComponent
             questJournalUtils.MoveToQuestLocation(questInfo);
 
         questJournalUtils.ShowContextMenu(questInfo, quest, nameof(QuestJournalComponent));
+
+        if (questQueue.Entries.Contains(questInfo.QuestId.Value))
+        {
+            ImGui.SameLine();
+            using (pluginInterface.UiBuilder.IconFontFixedWidthHandle.Push())
+                ImGui.TextColored(QstTheme.Accent, FontAwesomeIcon.ListOl.ToIconString());
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(_L("This quest is in your Quest Queue."));
+        }
 
         if (quest != null && questController.PriorityManager.Contains(quest))
         {
